@@ -69,8 +69,11 @@ class _AdminShellState extends State<AdminShell> {
 
   @override
   Widget build(BuildContext context) {
-    final width = MediaQuery.sizeOf(context).width;
-    final showRail = width >= 850;
+    final size = MediaQuery.sizeOf(context);
+    final width = size.width;
+    // Les 11 entrées du rail demandent environ 720 px de haut : en dessous on
+    // garde le tiroir (scrollable) pour éviter un débordement vertical.
+    final showRail = width >= 850 && size.height >= 740;
     final extendedRail = width >= 1150;
 
     return Scaffold(

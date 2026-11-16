@@ -1,7 +1,5 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import '../core/constants.dart';
-import '../core/supabase_config.dart';
 import '../models/people.dart';
 
 class AuthService {
@@ -44,11 +42,14 @@ class AuthService {
     }).eq('id', id);
   }
 
-  /// Crée un compte Supabase Auth sans perdre la session de l'administrateur.
+  /// Crée un compte (Auth + profil + rôle) sans toucher à la session admin.
   ///
-  /// Le profil est créé automatiquement par le trigger SQL
-  /// `handle_new_user`. Le rôle est ensuite mis à jour par l'admin, ce qui
-  /// évite qu'un utilisateur puisse se créer un compte administrateur.
+  /// Tout se fait dans la fonction SQL `admin_create_user` (voir
+  /// `supabase/schema.sql`) car `auth.signUp()` ne peut pas être utilisé :
+  /// sur le web, Supabase diffuse les événements d'authentification à tous
+  /// les clients de la page, ce qui remplace la session de l'administrateur
+  /// par celle du compte en cours de création (l'admin est déconnecté et les
+  /// requêtes suivantes partent sans jeton → erreur 401).
   static Future<AppProfile> createAccount({
     required String email,
     required String password,
@@ -56,70 +57,33 @@ class AuthService {
     required String prenom,
     required String role,
   }) async {
-    final existing = await _db
-        .from('profiles')
-        .select('id')
-        .eq('email', email.trim().toLowerCase())
-        .maybeSingle();
-    if (existing != null) {
-      throw Exception('Un compte utilise déjà cette adresse email.');
-    }
-
-    final client = SupabaseClient(
-      SupabaseConfig.url,
-      SupabaseConfig.publishableKey,
-      authOptions: const AuthClientOptions(
-        authFlowType: AuthFlowType.implicit,
-        autoRefreshToken: false,
-      ),
-    );
-
-    final response = await client.auth.signUp(
-      email: email.trim(),
-      password: password,
-      data: {
-        'nom': nom.trim(),
-        'prenom': prenom.trim(),
-      },
-    );
-
-    final user = response.user;
-    if (user == null) {
-      throw Exception('Impossible de créer le compte.');
-    }
-
-    // Le client temporaire ne doit pas remplacer la session de l'admin.
-    if (response.session != null) {
-      await client.auth.signOut();
-    }
-
-    AppProfile? profile;
-    for (var attempt = 0; attempt < 6 && profile == null; attempt++) {
-      profile = await fetchProfile(user.id);
-      if (profile == null) {
-        await Future<void>.delayed(const Duration(milliseconds: 250));
-      }
-    }
-
-    profile ??= AppProfile(
-      id: user.id,
-      nom: nom.trim(),
-      prenom: prenom.trim(),
-      email: email.trim().toLowerCase(),
-      role: kRoleEtudiant,
-    );
-
-    if (profile.role != role) {
-      await _db.from('profiles').update({'role': role}).eq('id', user.id);
-      profile = AppProfile(
-        id: profile.id,
-        nom: profile.nom,
-        prenom: profile.prenom,
-        email: profile.email,
-        role: role,
+    try {
+      final data = await _db.rpc(
+        'admin_create_user',
+        params: {
+          'p_email': email.trim(),
+          'p_password': password,
+          'p_nom': nom.trim(),
+          'p_prenom': prenom.trim(),
+          'p_role': role,
+        },
       );
+      return AppProfile.fromMap(Map<String, dynamic>.from(data as Map));
+    } on PostgrestException catch (error) {
+      throw Exception(_accountErrorMessage(error));
     }
+  }
 
-    return profile;
+  /// Traduit les erreurs de `admin_create_user` en message lisible.
+  static String _accountErrorMessage(PostgrestException error) {
+    final message = error.message;
+    if (error.code == 'PGRST202' ||
+        error.code == '42883' ||
+        message.contains('admin_create_user')) {
+      return 'La fonction SQL « admin_create_user » est absente de votre '
+          'projet Supabase : exécutez la fin de supabase/schema.sql dans '
+          'l’éditeur SQL de Supabase, puis réessayez.';
+    }
+    return message;
   }
 }

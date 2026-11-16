@@ -228,3 +228,57 @@ Trois cas possibles :
 > Important : désactiver la confirmation par email ne confirme pas
 > rétroactivement les comptes existants. Il faut aussi confirmer le compte
 > concerné (point 1).
+
+## 9. Dépannage : compte créé avec le mauvais rôle ou sans fiche
+
+Les comptes sont désormais créés par la fonction SQL `admin_create_user`
+(fin de `supabase/schema.sql`). **Si cette fonction n'existe pas encore dans
+votre projet, l'application affiche un message explicite** : exécuter la fin
+de `schema.sql` dans **SQL Editor** corrige le problème.
+
+Un compte peut aussi exister dans **Authentication > Users** sans ligne dans
+`profiles`, `enseignants` ou `etudiants` : c'est le cas des comptes créés
+avant cette correction. L'application signale ces comptes au lieu
+d'enregistrer silencieusement le rôle par défaut ; les réparer ou les
+supprimer (voir plus bas) est nécessaire.
+
+Identifier les comptes incomplets :
+
+```sql
+-- Comptes Auth sans profil
+select u.id, u.email, u.created_at
+from auth.users u
+left join public.profiles p on p.id = u.id
+where p.id is null;
+
+-- Profils sans fiche enseignant ou étudiant
+select p.email, p.role
+from public.profiles p
+left join public.enseignants e on e.profile_id = p.id
+left join public.etudiants s on s.profile_id = p.id
+where (p.role = 'enseignant' and e.id is null)
+   or (p.role = 'etudiant' and s.id is null);
+```
+
+Corriger un rôle enregistré à tort :
+
+```sql
+update public.profiles
+set role = 'enseignant'
+where lower(email) = lower('EMAIL');
+```
+
+Puis créer la fiche manquante (adapter les valeurs) :
+
+```sql
+insert into public.enseignants (profile_id)
+select id from public.profiles where lower(email) = lower('EMAIL');
+
+insert into public.etudiants (profile_id, numero_etudiant, classe_id)
+select id, 'NUM-001', (select id from public.classes order by nom limit 1)
+from public.profiles where lower(email) = lower('EMAIL');
+```
+
+Si un compte a été créé par erreur, le supprimer dans
+**Authentication > Users** : la ligne `profiles` et la fiche associée sont
+supprimées en cascade et l'adresse email redevient disponible.

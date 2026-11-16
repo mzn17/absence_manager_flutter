@@ -989,6 +989,118 @@ create policy justificatifs_storage_delete on storage.objects
   );
 
 -- =============================================================================
+-- Création d'un compte par l'administrateur (utilisée par l'application).
+--
+-- Le client ne peut pas appeler auth.signUp() : sur le web, Supabase diffuse
+-- les événements d'authentification à tous les clients de la page, donc la
+-- session du nouvel inscrit remplace celle de l'administrateur connecté.
+-- Cette fonction crée l'utilisateur Auth et son profil en une seule
+-- transaction, sans toucher à la session en cours. Elle est réservée aux
+-- administrateurs et ne peut créer que des comptes étudiant ou enseignant.
+-- =============================================================================
+
+create extension if not exists pgcrypto with schema extensions;
+
+create or replace function public.admin_create_user(
+  p_email text,
+  p_password text,
+  p_nom text,
+  p_prenom text,
+  p_role text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_id uuid := gen_random_uuid();
+  v_email text := lower(trim(p_email));
+begin
+  if not public.is_admin() then
+    raise exception 'Seul un administrateur peut créer un compte.';
+  end if;
+
+  if p_role not in ('etudiant', 'enseignant') then
+    raise exception 'Rôle invalide : %', p_role;
+  end if;
+
+  if v_email !~ '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$' then
+    raise exception 'Adresse email invalide.';
+  end if;
+
+  if length(coalesce(p_password, '')) < 6 then
+    raise exception 'Le mot de passe doit contenir au moins 6 caractères.';
+  end if;
+
+  if exists (select 1 from auth.users where lower(email) = v_email) then
+    raise exception 'Un compte utilise déjà cette adresse email.';
+  end if;
+
+  insert into auth.users (
+    id, instance_id, aud, role, email, encrypted_password,
+    email_confirmed_at, created_at, updated_at,
+    raw_app_meta_data, raw_user_meta_data,
+    confirmation_token, recovery_token,
+    email_change, email_change_token_new,
+    phone_change, phone_change_token,
+    reauthentication_token
+  )
+  values (
+    v_id,
+    '00000000-0000-0000-0000-000000000000',
+    'authenticated',
+    'authenticated',
+    v_email,
+    crypt(p_password, gen_salt('bf')),
+    now(),
+    now(),
+    now(),
+    jsonb_build_object('provider', 'email', 'providers', array['email']),
+    jsonb_build_object('nom', trim(p_nom), 'prenom', trim(p_prenom)),
+    '', '', '', '', '', '', ''
+  );
+
+  insert into auth.identities (
+    id, user_id, provider_id, provider, identity_data,
+    last_sign_in_at, created_at, updated_at
+  )
+  values (
+    gen_random_uuid(),
+    v_id,
+    v_id::text,
+    'email',
+    jsonb_build_object(
+      'sub', v_id::text,
+      'email', v_email,
+      'email_verified', true,
+      'phone_verified', false
+    ),
+    now(),
+    now(),
+    now()
+  );
+
+  -- Le trigger handle_new_user a normalement déjà créé le profil : on le
+  -- complète avec le rôle demandé.
+  insert into public.profiles (id, nom, prenom, email, role)
+  values (v_id, trim(p_nom), trim(p_prenom), v_email, p_role)
+  on conflict (id) do update
+    set nom = excluded.nom,
+        prenom = excluded.prenom,
+        email = excluded.email,
+        role = excluded.role;
+
+  return to_jsonb((select p from public.profiles p where p.id = v_id));
+end;
+$$;
+
+revoke all on function
+  public.admin_create_user(text, text, text, text, text) from public;
+grant execute on function
+  public.admin_create_user(text, text, text, text, text) to authenticated;
+
+-- =============================================================================
 -- Fin du schéma.
 --
 -- Premier administrateur :

@@ -216,19 +216,25 @@ class SchoolService {
       prenom: prenom,
       role: kRoleEnseignant,
     );
+
+    late final Enseignant enseignant;
     try {
       final row = await _db
           .from('enseignants')
           .insert({'profile_id': profile.id})
           .select('*, profiles(*)')
           .single();
-      await AuditService.log('Création d’un enseignant', profile.fullNameOf);
-      return Enseignant.fromMap(row);
+      enseignant = Enseignant.fromMap(row);
     } catch (error) {
       throw Exception(
-        'Compte créé mais fiche enseignant non enregistrée : $error',
+        'Le compte ${profile.fullNameOf} a été créé avec le rôle '
+        '« enseignant », mais sa fiche enseignant n’a pas pu être '
+        'enregistrée : ${errorMessage(error)}',
       );
     }
+
+    await AuditService.log('Création d’un enseignant', profile.fullNameOf);
+    return enseignant;
   }
 
   static Future<void> updateEnseignant({
@@ -300,19 +306,25 @@ class SchoolService {
       prenom: prenom,
       role: kRoleEtudiant,
     );
+
+    late final Etudiant etudiant;
     try {
       final row = await _db.from('etudiants').insert({
         'profile_id': profile.id,
         'numero_etudiant': numeroEtudiant.trim(),
         'classe_id': classeId,
       }).select('*, profiles(*), classes(*)').single();
-      await AuditService.log('Inscription d’un étudiant', profile.fullNameOf);
-      return Etudiant.fromMap(row);
+      etudiant = Etudiant.fromMap(row);
     } catch (error) {
       throw Exception(
-        'Compte créé mais inscription non enregistrée : $error',
+        'Le compte ${profile.fullNameOf} a été créé avec le rôle '
+        '« étudiant », mais son inscription n’a pas pu être enregistrée : '
+        '${errorMessage(error)}',
       );
     }
+
+    await AuditService.log('Inscription d’un étudiant', profile.fullNameOf);
+    return etudiant;
   }
 
   static Future<void> updateEtudiant({
